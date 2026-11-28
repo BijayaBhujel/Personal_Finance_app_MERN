@@ -17,7 +17,10 @@ function App() {
   const [category, setCategory] = useState("Food");
   const [paidFromSavings, setPaidFromSavings] = useState(false);
   const [transactions, setTransactions] = useState([]);
-  const [balance, setBalance] = useState(0);
+  const [carryOver, setCarryOver] = useState(
+    Number(localStorage.getItem("carryOver")) || 0
+  );
+  const [expenseFromBalance, setExpenseFromBalance] = useState(0);
   const [totalIncome, setTotalIncome] = useState(0);
   const [totalExpense, setTotalExpense] = useState(0);
   const [totalSaving, setTotalSaving] = useState(0);
@@ -40,6 +43,8 @@ function App() {
       const res = await API.get("/savings-balance");
       setTotalSavings(res.data.totalSavings);
       localStorage.setItem("totalSavings", res.data.totalSavings);
+      setCarryOver(res.data.carryOverBalance || 0);
+      localStorage.setItem("carryOver", res.data.carryOverBalance || 0);
     } catch (error) {
       console.error("Error fetching savings balance", error);
     }
@@ -59,17 +64,23 @@ function App() {
   };
 
   const calculateTotals = (data) => {
-    let income = 0, expense = 0, saving = 0;
+    let income = 0, expense = 0, saving = 0, expBalance = 0;
     data.forEach((t) => {
       if (t.type === "income") income += Number(t.amount);
-      else if (t.type === "expense") expense += Number(t.amount);
-      else if (t.type === "saving") saving += Number(t.amount);
+      else if (t.type === "expense") {
+        expense += Number(t.amount);
+        // expenses paid from savings must not reduce the regular balance
+        if (!t.paidFromSavings) expBalance += Number(t.amount);
+      } else if (t.type === "saving") saving += Number(t.amount);
     });
     setTotalIncome(income);
     setTotalExpense(expense);
     setTotalSaving(saving);
-    setBalance(income - expense - saving);
+    setExpenseFromBalance(expBalance);
   };
+
+  // Balance = carried over from previous months + this month's movement
+  const balance = carryOver + totalIncome - expenseFromBalance - totalSaving;
 
   const addTransaction = async () => {
     if (!amount || amount <= 0) {
@@ -115,18 +126,20 @@ function App() {
 
   const restartTransactions = async () => {
     const confirmRestart = window.confirm(
-      "Are you sure? Monthly transactions will be saved and cleared. Your savings balance will carry over!"
+      "Are you sure? Monthly transactions will be saved and cleared. Your balance and savings will carry over!"
     );
     if (confirmRestart) {
       setLoading(true);
       try {
         const res = await API.get("/transactions");
         const currentTransactions = res.data;
-        let inc = 0, exp = 0, sav = 0;
+        let inc = 0, exp = 0, sav = 0, expBal = 0;
         currentTransactions.forEach((t) => {
           if (t.type === "income") inc += Number(t.amount);
-          else if (t.type === "expense") exp += Number(t.amount);
-          else if (t.type === "saving") sav += Number(t.amount);
+          else if (t.type === "expense") {
+            exp += Number(t.amount);
+            if (!t.paidFromSavings) expBal += Number(t.amount);
+          } else if (t.type === "saving") sav += Number(t.amount);
         });
         const monthName = new Date().toLocaleString("default", { month: "long", year: "numeric" });
         await API.post("/save-month", {
@@ -135,11 +148,13 @@ function App() {
           totalIncome: inc,
           totalExpense: exp,
           totalSaving: sav,
-          balance: inc - exp - sav,
+          balance: carryOver + inc - expBal - sav,
         });
-        await API.delete("/restart-transactions");
+        const restartRes = await API.delete("/restart-transactions");
+        setCarryOver(restartRes.data.carryOverBalance || 0);
+        localStorage.setItem("carryOver", restartRes.data.carryOverBalance || 0);
         fetchTransactions();
-        alert(`${monthName} saved! Savings balance carried over ✅`);
+        alert(`${monthName} saved! Balance and savings carried over ✅`);
       } catch (error) {
         console.error("Error restarting transactions", error);
         alert("Error saving month. Please try again.");
@@ -152,6 +167,7 @@ function App() {
     localStorage.removeItem("token");
     localStorage.removeItem("username");
     localStorage.removeItem("totalSavings");
+    localStorage.removeItem("carryOver");
     window.location.href = "/login";
   };
 
@@ -288,6 +304,12 @@ function App() {
 
                     {/* SUMMARY */}
                     <div className="summary-box">
+                      {carryOver !== 0 && (
+                        <div className="summary-row">
+                          <span>Carried over</span>
+                          <span className="saving-text">{carryOver}</span>
+                        </div>
+                      )}
                       <div className="summary-row">
                         <span>Total Income</span>
                         <span className="income-text">+{totalIncome}</span>

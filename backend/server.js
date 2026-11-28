@@ -44,6 +44,7 @@ const userSchema = new mongoose.Schema({
   resetToken: String,
   resetTokenExpiry: Date,
   totalSavings: { type: Number, default: 0 },
+  carryOverBalance: { type: Number, default: 0 }, // balance carried across months
   createdAt: { type: Date, default: Date.now }
 });
 
@@ -126,7 +127,10 @@ app.post("/login", async (req, res) => {
 app.get("/savings-balance", authMiddleware, async (req, res) => {
   try {
     const user = await User.findById(req.userId);
-    res.json({ totalSavings: user.totalSavings });
+    res.json({
+      totalSavings: user.totalSavings,
+      carryOverBalance: user.carryOverBalance || 0
+    });
   } catch (error) {
     res.status(500).json({ error: "Error fetching savings" });
   }
@@ -208,8 +212,24 @@ app.delete("/delete-transaction/:id", authMiddleware, async (req, res) => {
 
 app.delete("/restart-transactions", authMiddleware, async (req, res) => {
   try {
+    const txns = await Finance.find({ userId: req.userId });
+
+    let income = 0, expenseFromBalance = 0, saving = 0;
+    txns.forEach((t) => {
+      if (t.type === "income") income += Number(t.amount);
+      else if (t.type === "saving") saving += Number(t.amount);
+      else if (t.type === "expense" && !t.paidFromSavings) expenseFromBalance += Number(t.amount);
+    });
+
+    const user = await User.findById(req.userId);
+    user.carryOverBalance = (user.carryOverBalance || 0) + income - expenseFromBalance - saving;
+    await user.save();
+
     await Finance.deleteMany({ userId: req.userId });
-    res.json({ message: "Monthly transactions cleared! Savings carried over." });
+    res.json({
+      message: "Monthly transactions cleared! Balance and savings carried over.",
+      carryOverBalance: user.carryOverBalance
+    });
   } catch (error) {
     res.status(500).json({ error: "Error clearing transactions" });
   }
